@@ -5,7 +5,7 @@ import pytest
 from session11_workflow import (
     DEMO_PATIENT, DEMO_REFERENCE, DEMO_RULES, deidentify_reference_records,
     verify_reference_data, load_demo_standards, authorize_access,
-    retrieve_patient_data, verify_patient_data, compute_demo_index,
+    retrieve_patient_data, verify_patient_data, assign_cluster,
     route_for_review, clinician_review_placeholder, explain_result,
     record_output, update_from_wearable, run_workflow,
 )
@@ -30,17 +30,21 @@ def test_05_retrieval_blocks_unauthorized_access():
 def test_06_missing_data_is_flagged():
     assert "age" in verify_patient_data({"systolic_bp": 120}, DEMO_RULES)["missing"]
 
-def test_07_score_is_explicitly_illustrative():
-    assert isinstance(compute_demo_index(verify_patient_data(DEMO_PATIENT, DEMO_RULES)), float)
+def group(validated):
+    return assign_cluster(validated, verify_reference_data(DEMO_REFERENCE), DEMO_RULES["required"])
+
+
+def test_07_cluster_is_unordered():
+    assert group(verify_patient_data(DEMO_PATIENT, DEMO_RULES)) in (0, 1)
 
 def test_08_quality_failure_blocks_scoring():
-    assert compute_demo_index(verify_patient_data({"age": 50}, DEMO_RULES)) is None
+    assert group(verify_patient_data({"age": 50}, DEMO_RULES)) is None
 
 def test_09_clinician_review_is_unperformed():
     assert clinician_review_placeholder("clinician_review_required") == "awaiting_real_clinician"
 
 def test_10_explanation_disclaims_medical_advice():
-    assert "Not medical advice" in explain_result(48, "demo_routine", "simulation_only")
+    assert "Not medical advice" in explain_result(0, "demo_routine", "simulation_only")
 
 def test_11_local_audit_omits_identifiers():
     audit = []
@@ -59,5 +63,5 @@ def test_13_end_to_end_two_passes():
 
 def test_14_route_review_for_bp_demo_trigger():
     validated = verify_patient_data(DEMO_PATIENT, DEMO_RULES)
-    score = compute_demo_index(validated)
-    assert route_for_review(validated, score, DEMO_RULES) == "clinician_review_required"
+    cluster = group(validated)
+    assert route_for_review(validated, cluster, DEMO_RULES) == "clinician_review_required"

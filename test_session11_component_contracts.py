@@ -1,4 +1,4 @@
-"""Component-level contracts for the 12 nodes in the corrected Session 5 wire diagram.
+"""Component-level contracts for the 12 nodes in the synthetic workflow.
 
 All patient/reference values are fictional. Two deliberately xfailed tests record
 atomic-protocol integration gaps: approved de-identification and a validated
@@ -7,6 +7,7 @@ cardiovascular estimator. A green CI run does NOT claim clinical readiness.
 from __future__ import annotations
 
 import json
+from io import BytesIO
 from datetime import datetime
 from pathlib import Path
 
@@ -117,22 +118,27 @@ def test_06_input_schema_accepts_complete_in_range_records(valid_inputs):
     assert result["flags"] == []
 
 
-# 7. Estimate risk (atomic protocol candidate: demo score is not PREVENT)
-def test_07_demo_index_is_deterministic_and_nonprobabilistic(valid_inputs):
+# 7. Assign an unordered group
+def group(validated):
+    reference = flow.verify_reference_data(flow.DEMO_REFERENCE)
+    return flow.assign_cluster(validated, reference, flow.DEMO_RULES["required"])
+
+
+def test_07_cluster_is_deterministic_and_nonprobabilistic(valid_inputs):
     validated = flow.verify_patient_data(valid_inputs, flow.DEMO_RULES)
-    first = flow.compute_demo_index(validated)
-    assert first == flow.compute_demo_index(validated)
-    assert isinstance(first, float) and 0 <= first <= 100
+    first = group(validated)
+    assert first == group(validated)
+    assert first in (0, 1)
 
 
-def test_07_demo_index_refuses_flagged_measurements(valid_inputs):
+def test_07_cluster_refuses_flagged_measurements(valid_inputs):
     validated = flow.verify_patient_data({**valid_inputs, "age": None}, flow.DEMO_RULES)
-    assert flow.compute_demo_index(validated) is None
+    assert group(validated) is None
 
 
 @pytest.mark.xfail(
     strict=True,
-    reason="Pending: integrate a published validated risk protocol for its eligible population and required inputs; demo score is not clinical risk.",
+    reason="Pending: integrate a published validated risk protocol for its eligible population and required inputs; cluster assignment is not clinical risk.",
 )
 def test_07_atomic_clinically_validated_risk_estimator_exists():
     assert callable(getattr(flow, "validated_cardiovascular_risk_estimator", None))
@@ -147,7 +153,7 @@ def test_08_invalid_inputs_always_request_quality_review(valid_inputs):
 @pytest.mark.parametrize("bp,route", [(139, "demo_routine"), (140, "clinician_review_required"), (142, "clinician_review_required")])
 def test_08_review_threshold_boundaries(valid_inputs, bp, route):
     validated = flow.verify_patient_data({**valid_inputs, "systolic_bp": bp}, flow.DEMO_RULES)
-    assert flow.route_for_review(validated, flow.compute_demo_index(validated), flow.DEMO_RULES) == route
+    assert flow.route_for_review(validated, group(validated), flow.DEMO_RULES) == route
 
 
 # 9. Clinician review placeholder (disposable)
@@ -161,12 +167,13 @@ def test_09_no_fake_clinician_approval(route, expected):
 
 
 # 10. Explain approved assessment (disposable, simulated text)
-@pytest.mark.parametrize("value", [None, 30.0, 99.0])
-def test_10_explanation_has_disclaimer_and_correct_score(value):
+@pytest.mark.parametrize("value", [None, 0, 1])
+def test_10_explanation_has_disclaimer_and_correct_cluster(value):
     msg = flow.explain_result(value, "demo_routine", "simulation_only")
     assert "SYNTHETIC DEMO ONLY" in msg
     assert "Not medical advice" in msg
-    assert "not calculated" in msg if value is None else f"{value}/100" in msg
+    expected = "unassigned" if value is None else str(value)
+    assert f"Cluster: {expected}" in msg
 
 
 # 11. Deliver summary / audit (disposable local-only output)
@@ -201,3 +208,46 @@ def test_end_to_end_synthetic_only_with_usable_json(tmp_path: Path):
     assert [a["phase"] for a in out["assessments"]] == ["initial", "wearable_followup"]
     assert len(saved["audit"]) == 2
     assert "SYN-001" not in json.dumps(saved)
+
+
+def test_cluster_separates_distinct_reference_profiles():
+    groups = [group(flow.verify_patient_data(row, flow.DEMO_RULES))
+              for row in flow.DEMO_REFERENCE]
+    assert groups[0] == groups[1] != groups[2] == groups[3]
+
+
+def test_degenerate_reference_requires_review(valid_inputs):
+    validated = flow.verify_patient_data(valid_inputs, flow.DEMO_RULES)
+    reference = flow.verify_reference_data([valid_inputs, valid_inputs])
+    assert flow.assign_cluster(validated, reference, flow.DEMO_RULES["required"]) is None
+
+
+def test_local_summary_keeps_decisions_separate(monkeypatch):
+    def respond(request, timeout):
+        assert request.full_url == "http://127.0.0.1:11434/api/generate"
+        payload = json.loads(request.data)
+        assert payload["model"] == "fixture"
+        assert "clinician_review_required" in payload["prompt"]
+        assert "SYN-001" not in payload["prompt"]
+        assert "142" not in payload["prompt"]
+        return BytesIO(b'{"response":"Draft for review","done":true}')
+
+    monkeypatch.setattr(flow, "urlopen", respond)
+    for item in flow.run_workflow(model="fixture")["assessments"]:
+        assert item["summary_status"] == "generated"
+        assert item["unreviewed_draft"] == "Draft for review"
+        assert "awaiting_real_clinician" in item["message"]
+
+
+@pytest.mark.parametrize("reply", [None, b'{}', b'invalid', b'{"response":"","done":true}'])
+def test_model_failure_preserves_facts(monkeypatch, reply):
+    def respond(request, timeout):
+        if reply is None:
+            raise TimeoutError
+        return BytesIO(reply)
+
+    monkeypatch.setattr(flow, "urlopen", respond)
+    for item in flow.run_workflow(model="fixture")["assessments"]:
+        assert item["summary_status"] == "unavailable"
+        assert "unreviewed_draft" not in item
+        assert "clinician_review_required" in item["message"]

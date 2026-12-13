@@ -3,13 +3,19 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.request import Request, urlopen
+
+from clustering import assign_cluster
 
 DEMO_PATIENT = {"patient_id": "SYN-001", "age": 54, "systolic_bp": 142,
                 "total_cholesterol": 208, "resting_hr": 74}
 DEMO_REFERENCE = [
     {"name": "Fictional A", "age": 52, "systolic_bp": 120, "total_cholesterol": 186},
+    {"name": "Fictional C", "age": 48, "systolic_bp": 118, "total_cholesterol": 180},
+    {"name": "Fictional D", "age": 65, "systolic_bp": 148, "total_cholesterol": 220},
     {"name": "Fictional B", "age": 67, "systolic_bp": 151, "total_cholesterol": 225},
 ]
 DEMO_RULES = {"version": "demo-v1", "required": ["age", "systolic_bp", "total_cholesterol"],
@@ -26,7 +32,7 @@ def verify_reference_data(rows):
     required = DEMO_RULES["required"]
     def valid(r):
         return all(isinstance(r.get(k), (int, float)) and
-                   not isinstance(r.get(k), bool) for k in required)
+                   not isinstance(r.get(k), bool) and math.isfinite(r[k]) for k in required)
     return {"valid": [r for r in rows if valid(r)],
             "flag_count": sum(not valid(r) for r in rows)}
 
@@ -59,17 +65,11 @@ def verify_patient_data(observations, rules):
     return {"values": observations, "flags": missing + invalid + unusual,
             "missing": missing, "invalid": invalid}
 
-# 7: Nonclinical illustrative arithmetic index (not validated or a probability).
-def compute_demo_index(validated):
-    if validated["flags"]:
-        return None
-    x = validated["values"]
-    return round(min(100, max(0, .5 * x["age"] + .18 * x["systolic_bp"]
-                              + .06 * x["total_cholesterol"])), 1)
+# 7: assign_cluster is shared with the standalone protocol tests.
 
 # 8: Deterministic safety and eligibility decision point.
-def route_for_review(validated, score, rules):
-    if score is None:
+def route_for_review(validated, cluster, rules):
+    if validated["flags"] or cluster is None:
         return "quality_review_required"
     if validated["values"]["systolic_bp"] >= rules["review_bp"]:
         return "clinician_review_required"
@@ -79,11 +79,30 @@ def route_for_review(validated, score, rules):
 def clinician_review_placeholder(route):
     return "awaiting_real_clinician" if route != "demo_routine" else "simulation_only"
 
-# 10: Accessible explanation with clear clinical-use restriction.
-def explain_result(score, route, review):
-    value = "not calculated" if score is None else str(score) + "/100 (not a probability)"
-    return (f"SYNTHETIC DEMO ONLY. Illustrative index: {value}. Route: {route}. "
+# 10: A local language model can draft text but cannot change the route.
+def explain_result(cluster, route, review):
+    value = "unassigned" if cluster is None else str(cluster)
+    return (f"SYNTHETIC DEMO ONLY. Cluster: {value} (unordered). Route: {route}. "
             f"Review: {review}. Not medical advice.")
+
+
+def draft_summary(model, facts):
+    prompt = ("Write one sentence for a classroom reviewer stating the route and "
+              "review status. Do not infer risk, diagnose or advise. Facts: " + facts)
+    payload = {"model": model, "prompt": prompt, "stream": False,
+               "options": {"temperature": 0, "num_predict": 80}}
+    request = Request("http://127.0.0.1:11434/api/generate",
+                      data=json.dumps(payload).encode(),
+                      headers={"Content-Type": "application/json"})
+    with urlopen(request, timeout=30) as response:
+        result = json.load(response)
+    if not isinstance(result, dict) or result.get("done") is not True:
+        raise ValueError("Incomplete model response")
+    text = result.get("response")
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError("Empty model response")
+    return text.strip()
+
 
 # 11: Local output and audit entry without patient identifiers.
 def record_output(phase, message, audit):
@@ -97,20 +116,32 @@ def update_from_wearable(patient, authorized):
         raise PermissionError("Wearable mock access denied")
     return {**patient, "resting_hr": 79, "observation_time": "2026-11-23T00:00:00Z"}
 
-def run_workflow(output_dir=None):
+def run_workflow(output_dir=None, model=None):
     """Run all twelve stages with initial and mock wearable assessments."""
     reference = verify_reference_data(deidentify_reference_records(DEMO_REFERENCE))
     rules = load_demo_standards(reference, DEMO_RULES)
     authorized = authorize_access(DEMO_PATIENT["patient_id"], True, "demo")
     audit, assessments = [], []
-    for phase, patient in (("initial", DEMO_PATIENT),
-                           ("wearable_followup", update_from_wearable(DEMO_PATIENT, authorized))):
+    patient = DEMO_PATIENT
+    for phase in ("initial", "wearable_followup"):
+        if phase == "wearable_followup":
+            patient = update_from_wearable(patient, authorized)
         observations = retrieve_patient_data(patient, authorized)
         validated = verify_patient_data(observations, rules)
-        score = compute_demo_index(validated)
-        route = route_for_review(validated, score, rules)
+        cluster = assign_cluster(validated, reference, rules["required"])
+        route = route_for_review(validated, cluster, rules)
         review = clinician_review_placeholder(route)
-        assessments.append(record_output(phase, explain_result(score, route, review), audit))
+        facts = explain_result(cluster, route, review)
+        assessment = record_output(phase, facts, audit)
+        assessment["summary_status"] = "disabled"
+        if model:
+            assessment["model"] = model
+            try:
+                assessment["unreviewed_draft"] = draft_summary(model, facts)
+                assessment["summary_status"] = "generated"
+            except (OSError, ValueError):
+                assessment["summary_status"] = "unavailable"
+        assessments.append(assessment)
     result = {"mode": "synthetic_classroom_demo", "clinical_use": False,
               "assessments": assessments, "audit": audit,
               "reference_flags": reference["flag_count"]}
@@ -123,6 +154,9 @@ def run_workflow(output_dir=None):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--output-dir", default="artifacts")
+    parser.add_argument("--model", help="Installed local Ollama model for draft summaries")
     args = parser.parse_args()
-    result = run_workflow(args.output_dir)
+    result = run_workflow(args.output_dir, args.model)
+    for item in result["assessments"]:
+        print(item["phase"], item["message"], "LLM:", item["summary_status"])
     print(f"OK: {len(result['assessments'])} synthetic assessment stages completed")

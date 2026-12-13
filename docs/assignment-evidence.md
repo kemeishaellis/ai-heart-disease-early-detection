@@ -50,7 +50,7 @@ Runtime: Python 3.14.8 on Windows. The system Python initially lacked scikit-lea
 
 ## Workflow and README
 
-Workflow: [`.github/workflows/tests.yml`](.github/workflows/tests.yml), named `Unit tests`.
+Workflow: [`.github/workflows/tests.yml`](../.github/workflows/tests.yml), named `Unit tests`.
 
 | Requirement | Implementation |
 | --- | --- |
@@ -64,7 +64,7 @@ Workflow: [`.github/workflows/tests.yml`](.github/workflows/tests.yml), named `U
 
 The workflow passes actionlint 1.7.12 with exit code 0 and no diagnostics. The public validator archive was downloaded without credentials and checked against its published SHA-256 checksum. Official action references were resolved using `git ls-remote`. `git diff --check` passed.
 
-The status badge is immediately below the title in [README.md](README.md), line 3. It uses the actual owner, repository, `tests.yml`, and `main`:
+The status badge is immediately below the title in [README.md](../README.md), line 3. It uses the actual owner, repository, `tests.yml`, and `main`:
 
 ```markdown
 [![Unit tests](https://github.com/kemeishaellis/ai-heart-disease-early-detection/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/kemeishaellis/ai-heart-disease-early-detection/actions/workflows/tests.yml?query=branch%3Amain)
