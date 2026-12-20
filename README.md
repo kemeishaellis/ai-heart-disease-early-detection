@@ -8,6 +8,18 @@ This Python workflow groups one fictional profile with similar synthetic records
 
 Use only the bundled fictional data. The groups have no risk ranking. This prototype has no clinical validation, live device access, patient messaging or actual clinician approval.
 
+## Wire diagram and components
+
+The [Mermaid diagram and numbered stages](WORKFLOW.md#synthetic-heart-disease-workflow) follow the two passes through the workflow.
+
+| File | Responsibility |
+| --- | --- |
+| [records.py](records.py) | Prepare four fictional references, check access and observations, and simulate the wearable update. |
+| [clustering.py](clustering.py) | Scale three fields and assign a group with the same KMeans factory used in the protocol tests. |
+| [review.py](review.py) | Route missing or invalid inputs to quality review, apply the classroom rule, explain the outcome and append a minimal audit event. |
+| [summaries.py](summaries.py) | Optionally request a draft from a local language model. Keep it separate from the fixed message. |
+| [session11_workflow.py](session11_workflow.py) | Call the components, repeat once and save the report. |
+
 ## Setup
 
 Use Python 3.14 in a virtual environment. On Windows PowerShell:
@@ -34,10 +46,38 @@ If you have Ollama running on your computer, append `--model MODEL_NAME` to the 
 
 Without the flag, summary status is `disabled`. With the flag, check each assessment for `generated` and read the separate `unreviewed_draft` against the recorded facts. If the server is unavailable or returns invalid data, the report says `unavailable`. Generated text can be wrong and never controls routing.
 
-## Test
+### Reproduce the local model trial
+
+The trial used the CPU build of [llama.cpp b13526](https://github.com/ggml-org/llama.cpp/releases/tag/b13526) and [SmolLM2-135M-Instruct Q4_K_M](https://huggingface.co/bartowski/SmolLM2-135M-Instruct-GGUF). With the runtime on PATH and the model saved as `artifacts/SmolLM2.gguf`, start the server in a separate terminal:
+
+```sh
+llama-server -m artifacts/SmolLM2.gguf --host 127.0.0.1 --port 18089 --alias classroom -c 1024 -t 3 -np 1
+```
+
+Run the following command from the activated environment, then stop the server with Ctrl+C.
+
+```sh
+python session11_workflow.py --model llama:classroom --output-dir artifacts/live14final
+```
+
+On 20 December 2026 the first prompt produced a vague sentence that omitted both labels. Adding a worked example improved the route. On both passes the model copied `clinician_review_required` correctly but changed `awaiting_real_clinician` to `waiting_real_clinician`. Both drafts therefore failed the exact label check. The fixed message retained the correct status.
+
+Read `message` first. A `generated` status records a returned draft. The `labels_present` field checks only for the two exact words and cannot verify the meaning of the sentence. If either is missing, use the fixed message. Review any draft before quoting it.
+
+## Tests and known limitations
 
 ```sh
 python -m pytest -v -ra
 ```
 
-Two strict expected failures document missing capabilities. Direct field removal lacks an approved de-identification protocol. KMeans groups similar profiles without estimating validated cardiovascular risk. The model tests simulate HTTP responses and timeouts. A live generation check requires a local model and a report showing `generated`.
+Two strict expected failures document missing capabilities. Direct field removal lacks an approved de-identification protocol. KMeans groups similar profiles without estimating validated cardiovascular risk. The model tests simulate HTTP responses and timeouts. The default command runs offline.
+
+
+The four references and two observations of a single fictional person cannot establish clinical accuracy or performance across groups. The number 140 is a classroom fixture. The wearable changes resting heart rate, which is outside the three clustering fields. The follow-up therefore produces the same group. Neither review route sends a notification. No person has approved the result.
+
+## Tools and sources
+
+- The synthetic profiles and demonstration rules are included in [records.py](records.py). The course workflow example informed the component layout and reproducibility instructions. [Historical Clinic](https://github.com/agentic-systems-2026/historical-clinic)
+- The numerical protocol uses [scikit-learn KMeans](https://scikit-learn.org/stable/modules/generated/sklearn.cluster.KMeans.html) and [StandardScaler](https://scikit-learn.org/stable/modules/generated/sklearn.preprocessing.StandardScaler.html). [Pinned Python dependencies](requirements.txt)
+- The two local generation interfaces are [Ollama](https://github.com/ollama/ollama) and [llama.cpp](https://github.com/ggml-org/llama.cpp). Automated tests use fixed responses and require no model or key.
+- [pytest](https://docs.pytest.org/) runs the tests through [GitHub Actions](.github/workflows/tests.yml). Codex assisted with implementation, test design and documentation.

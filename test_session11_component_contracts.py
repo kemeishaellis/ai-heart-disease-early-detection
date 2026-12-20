@@ -267,6 +267,7 @@ def test_llama_summary_cannot_change_route(monkeypatch):
     result = flow.run_workflow(model="llama:classroom")
     for item in result["assessments"]:
         assert item["unreviewed_draft"] == "Conflicting draft"
+        assert item["labels_present"] is False
         assert item["summary_status"] == "generated"
         assert "clinician_review_required" in item["message"]
 
@@ -278,7 +279,7 @@ def test_unusable_llama_response(monkeypatch, choices):
 
     monkeypatch.setattr(summaries, "urlopen", respond)
     item = {"message": "Fixed facts"}
-    summaries.attach_summary(item, "llama:classroom")
+    summaries.attach_summary(item, "llama:classroom", "demo_routine", "simulation_only")
     assert item["summary_status"] == "unavailable"
     assert "unreviewed_draft" not in item
 
@@ -299,3 +300,17 @@ def test_failed_write_preserves_previous_report(tmp_path):
     report = tmp_path / "session11_report.json"
     assert json.loads(report.read_text()) == {"run": 1}
     assert list(tmp_path.iterdir()) == [report]
+
+
+@pytest.mark.parametrize("status,expected", [
+    ("awaiting_real_clinician", True),
+    ("waiting_real_clinician", False),
+    ("not_awaiting_real_clinician", False),
+])
+def test_exact_review_labels(monkeypatch, status, expected):
+    draft = f"The route is clinician_review_required and the status is {status}."
+    monkeypatch.setattr(summaries, "draft_summary", lambda model, facts: draft)
+    item = {"message": "Fixed facts"}
+    summaries.attach_summary(item, "fixture", "clinician_review_required", "awaiting_real_clinician")
+    assert item["labels_present"] is expected
+    assert item["message"] == "Fixed facts"

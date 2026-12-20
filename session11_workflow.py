@@ -49,7 +49,7 @@ def run_workflow(output_dir=None, model=None):
         review = clinician_review_placeholder(route)
         facts = explain_result(cluster, route, review)
         assessment = record_output(phase, facts, audit)
-        attach_summary(assessment, model)
+        attach_summary(assessment, model, route, review)
         assessments.append(assessment)
     result = {"mode": "synthetic_classroom_demo", "clinical_use": False,
               "assessments": assessments, "audit": audit,
@@ -66,4 +66,6 @@ if __name__ == "__main__":
     result = run_workflow(args.output_dir, args.model)
     for item in result["assessments"]:
         print(item["phase"], item["message"], "LLM:", item["summary_status"])
+        if item.get("labels_present") is False:
+            print("Draft missing exact labels. Use the fixed message.")
     print(f"OK: {len(result['assessments'])} synthetic assessment stages completed")

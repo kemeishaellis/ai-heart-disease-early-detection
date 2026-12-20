@@ -1,12 +1,15 @@
 """Optional local generation from the fixed synthetic message only."""
 import json
+import re
 from http.client import HTTPException
 from urllib.request import Request, urlopen
 
 
 def draft_summary(model, facts):
-    instructions = ("Write one sentence for a classroom reviewer. Repeat the exact "
-                    "Route and Review labels from the facts. Do not give advice.")
+    instructions = ("Copy the Route and Review fields into a single sentence. "
+                    "Example input: Route: demo_routine. Review: simulation_only. "
+                    "Example output: The route is demo_routine and the status is simulation_only. "
+                    "Use the next input instead. No advice. Input:")
     if model.startswith("llama:"):
         endpoint = "http://127.0.0.1:18089/v1/chat/completions"
         payload = {
@@ -39,14 +42,17 @@ def draft_summary(model, facts):
     return text.strip()
 
 
-def attach_summary(assessment, model):
+def attach_summary(assessment, model, route, review):
     """Add a separate draft without changing the deterministic facts."""
     assessment["summary_status"] = "disabled"
     if not model:
         return
     assessment["model"] = model
     try:
-        assessment["unreviewed_draft"] = draft_summary(model, assessment["message"])
+        draft = draft_summary(model, assessment["message"])
+        assessment["unreviewed_draft"] = draft
+        words = set(re.findall(r"\w+", draft))
+        assessment["labels_present"] = {route, review}.issubset(words)
         assessment["summary_status"] = "generated"
     except (OSError, ValueError, HTTPException):
         assessment["summary_status"] = "unavailable"
