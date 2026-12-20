@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 import session11_workflow as flow
+import summaries
 
 
 @pytest.fixture
@@ -232,7 +233,7 @@ def test_local_summary_keeps_decisions_separate(monkeypatch):
         assert "142" not in payload["prompt"]
         return BytesIO(b'{"response":"Draft for review","done":true}')
 
-    monkeypatch.setattr(flow, "urlopen", respond)
+    monkeypatch.setattr(summaries, "urlopen", respond)
     for item in flow.run_workflow(model="fixture")["assessments"]:
         assert item["summary_status"] == "generated"
         assert item["unreviewed_draft"] == "Draft for review"
@@ -246,8 +247,55 @@ def test_model_failure_preserves_facts(monkeypatch, reply):
             raise TimeoutError
         return BytesIO(reply)
 
-    monkeypatch.setattr(flow, "urlopen", respond)
+    monkeypatch.setattr(summaries, "urlopen", respond)
     for item in flow.run_workflow(model="fixture")["assessments"]:
         assert item["summary_status"] == "unavailable"
         assert "unreviewed_draft" not in item
         assert "clinician_review_required" in item["message"]
+
+
+def test_llama_summary_cannot_change_route(monkeypatch):
+    def respond(request, timeout):
+        assert request.full_url == "http://127.0.0.1:18089/v1/chat/completions"
+        body = json.loads(request.data)
+        assert body["model"] == "classroom"
+        assert "SYN-001" not in body["messages"][0]["content"]
+        choice = {"finish_reason": "stop", "message": {"content": "Conflicting draft"}}
+        return BytesIO(json.dumps({"choices": [choice]}).encode())
+
+    monkeypatch.setattr(summaries, "urlopen", respond)
+    result = flow.run_workflow(model="llama:classroom")
+    for item in result["assessments"]:
+        assert item["unreviewed_draft"] == "Conflicting draft"
+        assert item["summary_status"] == "generated"
+        assert "clinician_review_required" in item["message"]
+
+
+@pytest.mark.parametrize("choices", [[], [{"finish_reason": "length"}]])
+def test_unusable_llama_response(monkeypatch, choices):
+    def respond(request, timeout):
+        return BytesIO(json.dumps({"choices": choices}).encode())
+
+    monkeypatch.setattr(summaries, "urlopen", respond)
+    item = {"message": "Fixed facts"}
+    summaries.attach_summary(item, "llama:classroom")
+    assert item["summary_status"] == "unavailable"
+    assert "unreviewed_draft" not in item
+
+
+def test_no_model_is_offline(monkeypatch):
+    def unexpected(*args, **kwargs):
+        pytest.fail("No model was requested")
+
+    monkeypatch.setattr(summaries, "urlopen", unexpected)
+    result = flow.run_workflow()
+    assert all(item["summary_status"] == "disabled" for item in result["assessments"])
+
+
+def test_failed_write_preserves_previous_report(tmp_path):
+    flow.save_report({"run": 1}, tmp_path)
+    with pytest.raises(TypeError):
+        flow.save_report({"invalid": object()}, tmp_path)
+    report = tmp_path / "session11_report.json"
+    assert json.loads(report.read_text()) == {"run": 1}
+    assert list(tmp_path.iterdir()) == [report]
